@@ -124,6 +124,46 @@ def set_autostart(on: bool) -> bool:
         return False
 
 
+WINDOW_TITLE = "Halo PixelBar 电量"
+_MUTEX_NAME = "Local\\HaloPixelBarBattery_SingleInstance"
+_mutex_handle = None
+
+
+def acquire_single_instance() -> bool:
+    """抢占命名互斥量。返回 True 表示当前是唯一实例。
+
+    句柄存到模块级变量，避免被回收导致互斥量提前释放。
+    """
+    global _mutex_handle
+    try:
+        k32 = ctypes.windll.kernel32
+        _mutex_handle = k32.CreateMutexW(None, False, _MUTEX_NAME)
+        if not _mutex_handle:
+            return True
+        if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            k32.CloseHandle(_mutex_handle)
+            _mutex_handle = None
+            return False
+        return True
+    except Exception:
+        return True
+
+
+def activate_existing() -> bool:
+    """把已有实例的窗口拎到最前。"""
+    try:
+        u = ctypes.windll.user32
+        hwnd = u.FindWindowW(None, WINDOW_TITLE)
+        if not hwnd:
+            return False
+        u.ShowWindow(hwnd, 9)        # SW_RESTORE
+        u.BringWindowToTop(hwnd)
+        u.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -159,7 +199,7 @@ class App:
         k = max(1.0, min(sw / 1920.0, 1.45))
         self.k = k
         r.tk.call("tk", "scaling", 1.2 * k)
-        r.title("Halo PixelBar 电量")
+        r.title(WINDOW_TITLE)
         r.configure(bg=BG)
         r.minsize(int(780 * k), int(380 * k))
         r.attributes("-topmost", True)
@@ -598,6 +638,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tray", action="store_true", help="启动后隐藏到托盘")
     args, _ = ap.parse_known_args()
+
+    if not acquire_single_instance():
+        # 已有实例在跑：手动双击就把它的窗口拎出来，开机自启场景直接安静退出
+        if not args.tray:
+            activate_existing()
+        return
 
     root = tk.Tk()
     app = App(root)
