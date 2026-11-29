@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import queue
 import sys
 import threading
@@ -80,6 +81,47 @@ def state_word(pct: int | None, charging: bool = False) -> str:
     if pct < 70:
         return "GOOD"
     return "FULL"
+
+
+AUTOSTART_NAME = "HaloPixelBar.cmd"
+
+
+def _startup_dir() -> Path | None:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+
+def autostart_file() -> Path | None:
+    d = _startup_dir()
+    return (d / AUTOSTART_NAME) if d else None
+
+
+def autostart_enabled() -> bool:
+    p = autostart_file()
+    return bool(p and p.exists())
+
+
+def set_autostart(on: bool) -> bool:
+    """写/删启动文件夹里的启动脚本。只对打包后的 exe 生效。"""
+    p = autostart_file()
+    if p is None:
+        return False
+    try:
+        if on:
+            if not getattr(sys, "frozen", False):
+                return False
+            exe = Path(sys.executable)
+            p.write_text(
+                f'@echo off\r\nstart "" "{exe}" --tray\r\nexit\r\n',
+                encoding="gbk",
+            )
+        elif p.exists():
+            p.unlink()
+        return True
+    except Exception:
+        return False
 
 
 class App:
@@ -167,6 +209,15 @@ class App:
                   activebackground=DIM, activeforeground=FG, relief="flat",
                   font=("Microsoft YaHei UI", 9), padx=12, pady=4).pack(side="right", padx=8)
 
+        self.autostart_on = autostart_enabled()
+        self.btn_auto = tk.Button(
+            bar, text="开机自启", command=self._toggle_autostart,
+            bg=PANEL2, fg=MUTED, activebackground=DIM, activeforeground=FG,
+            relief="flat", font=("Microsoft YaHei UI", 9), padx=12, pady=4,
+        )
+        self.btn_auto.pack(side="left", padx=(14, 0))
+        self._refresh_autostart_btn()
+
         self.lbl_log = tk.Label(r, text="", bg=BG, fg=MUTED, anchor="w",
                                 font=("Consolas", 8))
         self.lbl_log.pack(fill="x", padx=16, pady=(0, 10))
@@ -209,6 +260,25 @@ class App:
         e.pack(side="left", padx=(4, 0), ipady=1)
 
         return {"frame": f, "val": val, "state": st, "manual": mv}
+
+    def _refresh_autostart_btn(self) -> None:
+        if self.autostart_on:
+            self.btn_auto.config(text="开机自启 开", fg=ACCENT)
+        else:
+            self.btn_auto.config(text="开机自启 关", fg=MUTED)
+
+    def _toggle_autostart(self) -> None:
+        want = not self.autostart_on
+        if set_autostart(want):
+            self.autostart_on = want
+            self._refresh_autostart_btn()
+            self._log("已开启开机自启（静默到托盘）" if want else "已关闭开机自启")
+            return
+
+        if not getattr(sys, "frozen", False):
+            self._log("源码模式不支持自启，请用打包后的 exe")
+        else:
+            self._log("设置失败，检查启动文件夹权限")
 
     def _on_interval(self, _evt=None) -> None:
         try:
