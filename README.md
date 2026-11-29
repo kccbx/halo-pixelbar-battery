@@ -34,15 +34,18 @@ dist\HaloPixelBar电量.exe
 
 ### 开机自启
 
-**点窗口底部的「开机自启」按钮**，一次设置永久生效。按钮会往启动文件夹写脚本（带 `--tray`，静默到托盘），再点一次就删除。
+**点窗口底部的「开机自启」按钮**，一次设置永久生效。
 
-也可以手动放。启动文件夹里建一个 `.cmd`：
+实现方式是把启动项写进用户级注册表：
 
-```bat
-start "" "路径\HaloPixelBar电量.exe" --tray
+```
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+  └─ HaloPixelBarBattery = "路径\HaloPixelBar电量.exe" --tray
 ```
 
-`--tray` 表示静默启动，只在托盘出现，不弹窗口。
+`--tray` 表示静默启动，只出托盘图标，不弹窗口。不需要管理员权限，也不会闪黑框。
+
+再点一次按钮就删除该项。也可以在「任务管理器 → 启动应用」里禁用。
 
 ### 命令行版
 

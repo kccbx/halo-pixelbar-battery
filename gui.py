@@ -84,6 +84,8 @@ def state_word(pct: int | None, charging: bool = False) -> str:
 
 
 AUTOSTART_NAME = "HaloPixelBar.cmd"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "HaloPixelBarBattery"
 
 
 def _startup_dir() -> Path | None:
@@ -99,26 +101,52 @@ def autostart_file() -> Path | None:
 
 
 def autostart_enabled() -> bool:
+    """注册表 Run 里有没有我们的项。"""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, RUN_VALUE)
+        return True
+    except Exception:
+        pass
+
+    # 兼容早期版本：启动文件夹里还留着 .cmd 就自动迁到注册表
     p = autostart_file()
-    return bool(p and p.exists())
+    if p and p.exists():
+        return set_autostart(True)
+    return False
+
+
+def _remove_legacy_cmd() -> None:
+    """清理早期版本写在启动文件夹里的 .cmd，避免重复启动。"""
+    p = autostart_file()
+    if p and p.exists():
+        try:
+            p.unlink()
+        except Exception:
+            pass
 
 
 def set_autostart(on: bool) -> bool:
-    """写/删启动文件夹里的启动脚本。只对打包后的 exe 生效。"""
-    p = autostart_file()
-    if p is None:
-        return False
+    """写/删 HKCU 的 Run 键，和微信 QQ 同一机制，无需管理员权限。"""
     try:
-        if on:
-            if not getattr(sys, "frozen", False):
-                return False
-            exe = Path(sys.executable)
-            p.write_text(
-                f'@echo off\r\nstart "" "{exe}" --tray\r\nexit\r\n',
-                encoding="gbk",
-            )
-        elif p.exists():
-            p.unlink()
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as k:
+            if on:
+                if not getattr(sys, "frozen", False):
+                    return False
+                exe = Path(sys.executable)
+                winreg.SetValueEx(k, RUN_VALUE, 0, winreg.REG_SZ, f'"{exe}" --tray')
+                _remove_legacy_cmd()
+            else:
+                try:
+                    winreg.DeleteValue(k, RUN_VALUE)
+                except FileNotFoundError:
+                    pass
         return True
     except Exception:
         return False
@@ -318,7 +346,7 @@ class App:
         if not getattr(sys, "frozen", False):
             self._log("源码模式不支持自启，请用打包后的 exe")
         else:
-            self._log("设置失败，检查启动文件夹权限")
+            self._log("设置失败，检查注册表权限")
 
     def _on_interval(self, _evt=None) -> None:
         try:
