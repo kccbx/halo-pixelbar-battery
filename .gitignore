@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.spec
+
+build/
+dist/
+out/
+
+cache_logi.json
+*.log
+
+.workbuddy/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
