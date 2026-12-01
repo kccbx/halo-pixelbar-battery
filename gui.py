@@ -215,6 +215,7 @@ class App:
         self._build_ui()
         self.thread = threading.Thread(target=self.worker, daemon=True)
         self.thread.start()
+        threading.Thread(target=self._ble_probe_once, daemon=True).start()
         self.root.after(200, self.poll)
 
     # ---------------- UI
@@ -402,10 +403,47 @@ class App:
                         self.lbl_link.config(text="● 未连接", fg=WARN)
                 elif item[0] == "err":
                     self._log(f"读取异常: {item[1]}")
+                elif item[0] == "log":
+                    self._log(str(item[1]))
         except queue.Empty:
             pass
         if self.running:
             self.root.after(150, self.poll)
+
+    def _ble_probe_once(self) -> None:
+        """启动后扫一次 BLE，把带标准电池服务的设备写进日志。
+
+        只读一次，避免反复连接唤醒设备。没有设备时静默跳过。
+        """
+        try:
+            from core import battery_ble
+
+            res = battery_ble.read_all_sync(timeout=5.0, limit=4)
+            if res:
+                txt = "   ".join(f"{b.name} {b.pct}%" for b in res)
+            else:
+                txt = "扫描完成，暂无带电池服务的设备"
+            # 结果同时落盘，便于排查打包环境下 BLE 是否可用
+            try:
+                d = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "HaloPixelBar"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "ble_last.log").write_text(
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {txt}\n", encoding="utf-8"
+                )
+            except Exception:
+                pass
+            self.q.put(("log", f"BLE：{txt}"))
+        except Exception as ex:
+            self.q.put(("log", f"BLE 不可用（{type(ex).__name__}）"))
+            try:
+                d = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "HaloPixelBar"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "ble_last.log").write_text(
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S')}  失败: {type(ex).__name__}: {ex}\n",
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
 
     def _on_data(self, x_pct, g_pct, x, g) -> None:
         x_eff = self._resolve(self.card_x, x_pct)
