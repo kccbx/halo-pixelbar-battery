@@ -411,39 +411,44 @@ class App:
             self.root.after(150, self.poll)
 
     def _ble_probe_once(self) -> None:
-        """启动后扫一次 BLE，把带标准电池服务的设备写进日志。
+        """启动后探测一次其他外设：第三方 HID（雷柏/英菲克/北通）和 BLE。
 
-        只读一次，避免反复连接唤醒设备。没有设备时静默跳过。
+        只读不改，结果写日志与本地文件，便于排查。
         """
+        lines: list[str] = []
+
+        try:
+            from core import peripheral_hid
+
+            hid_res = peripheral_hid.read_all(1.2)
+            if hid_res:
+                lines.append(
+                    "外设：" + "  ".join(f"{b.name} {b.pct}%" for b in hid_res)
+                )
+        except Exception as ex:
+            lines.append(f"外设读取失败({type(ex).__name__})")
+
         try:
             from core import battery_ble
 
-            res = battery_ble.read_all_sync(timeout=5.0, limit=4)
-            if res:
-                txt = "   ".join(f"{b.name} {b.pct}%" for b in res)
-            else:
-                txt = "扫描完成，暂无带电池服务的设备"
-            # 结果同时落盘，便于排查打包环境下 BLE 是否可用
-            try:
-                d = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "HaloPixelBar"
-                d.mkdir(parents=True, exist_ok=True)
-                (d / "ble_last.log").write_text(
-                    f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {txt}\n", encoding="utf-8"
-                )
-            except Exception:
-                pass
-            self.q.put(("log", f"BLE：{txt}"))
+            ble_res = battery_ble.read_all_sync(timeout=5.0, limit=3)
+            if ble_res:
+                lines.append("BLE：" + "  ".join(f"{b.name} {b.pct}%" for b in ble_res))
         except Exception as ex:
-            self.q.put(("log", f"BLE 不可用（{type(ex).__name__}）"))
-            try:
-                d = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "HaloPixelBar"
-                d.mkdir(parents=True, exist_ok=True)
-                (d / "ble_last.log").write_text(
-                    f"{time.strftime('%Y-%m-%d %H:%M:%S')}  失败: {type(ex).__name__}: {ex}\n",
-                    encoding="utf-8",
-                )
-            except Exception:
-                pass
+            lines.append(f"BLE 失败({type(ex).__name__})")
+
+        txt = " | ".join(lines) if lines else "未发现其他可读电量的外设"
+
+        try:
+            d = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "HaloPixelBar"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "ble_last.log").write_text(
+                f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {txt}\n", encoding="utf-8"
+            )
+        except Exception:
+            pass
+
+        self.q.put(("log", txt))
 
     def _on_data(self, x_pct, g_pct, x, g) -> None:
         x_eff = self._resolve(self.card_x, x_pct)
