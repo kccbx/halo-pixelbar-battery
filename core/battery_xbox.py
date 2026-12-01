@@ -7,6 +7,7 @@ XInput 只提供 4 档电量：EMPTY / LOW / MEDIUM / FULL。
 from __future__ import annotations
 
 import ctypes
+import re
 import subprocess
 import time
 from ctypes import wintypes
@@ -19,6 +20,22 @@ BATTERY_DEVTYPE_GAMEPAD = 0x00
 
 # Windows 蓝牙设备电池属性集，与「设置 > 蓝牙和其他设备」显示同源
 PNP_BATTERY_KEY = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2"
+PNP_LAST_UPDATE_KEY = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 7"
+
+# 电池属性的最后更新时间超过这个秒数，就认为设备已经不在线。
+# 手柄真正连着时 Windows 会周期性回读，不会几十分钟不动。
+BLE_STALE_SECONDS = 1800.0
+
+# Xbox One / Series / Elite 的真实 USB PID。
+# 0x028E 是 Xbox 360 手柄，也是各类虚拟手柄驱动（Steam、ViGEm）惯用的模拟 ID，
+# 不能据此认为实体手柄插着 USB。
+REAL_XBOX_USB_PIDS = frozenset({
+    "02D1", "02DD", "02E0", "02E3", "02EA", "02FD",
+    "0B00", "0B01", "0B02", "0B05", "0B0A", "0B0B", "0B12", "0B13", "0B20",
+})
+
+_usb_cache: tuple[float, bool] | None = None
+_USB_CACHE_TTL = 20.0
 
 BATTERY_TYPE = {
     0x00: "DISCONNECTED",
@@ -100,6 +117,57 @@ _ble_cache: tuple[float, int] | None = None
 BLE_CACHE_TTL = 180.0
 
 
+def _parse_pnp_time(text: str) -> float | None:
+    """解析 PnP 属性里的时间字符串，返回 Unix 时间戳。"""
+    from datetime import datetime
+
+    for fmt in ("%m/%d/%Y %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%m/%d/%Y %H:%M"):
+        try:
+            return datetime.strptime(text, fmt).timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def usb_xbox_connected(timeout_s: float = 8.0) -> bool:
+    """USB 上有没有真实的 Xbox 手柄（排除虚拟驱动模拟出来的 360 手柄）。
+
+    XInput 会被 Steam / ViGEm 之类的虚拟设备占用并谎报 WIRED，
+    必须回到 USB 设备列表验证，否则一直接着一个假手柄。
+    """
+    global _usb_cache
+    if _usb_cache and time.monotonic() - _usb_cache[0] < _USB_CACHE_TTL:
+        return _usb_cache[1]
+
+    ps = (
+        "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |"
+        "Where-Object { $_.InstanceId -like 'USB\\VID_045E&PID_*' } |"
+        "ForEach-Object { $_.InstanceId }"
+    )
+    result = False
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True,
+            text=True,
+            encoding="gbk",
+            errors="replace",
+            timeout=timeout_s,
+            creationflags=0x08000000,
+        )
+        for line in (out.stdout or "").splitlines():
+            m = re.search(r"PID_([0-9A-Fa-f]{4})", line)
+            if m and m.group(1).upper() in REAL_XBOX_USB_PIDS:
+                result = True
+                break
+    except Exception:
+        # 查询失败时宁可相信 XInput，避免误判成断开
+        return True
+
+    _usb_cache = (time.monotonic(), result)
+    return result
+
+
 def read_ble_pct(timeout_s: float = 8.0) -> tuple[int | None, bool]:
     """返回 (电量百分比, 设备是否还在系统里)。
 
@@ -109,12 +177,13 @@ def read_ble_pct(timeout_s: float = 8.0) -> tuple[int | None, bool]:
     global _ble_cache
 
     ps = (
-        f"$k='{PNP_BATTERY_KEY}';"
+        f"$k='{PNP_BATTERY_KEY}';$t='{PNP_LAST_UPDATE_KEY}';"
         "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |"
         "Where-Object { $_.InstanceId -like 'BTHLE*' } |"
         "ForEach-Object {"
         "  $b = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName $k -ErrorAction SilentlyContinue;"
-        "  \"$($_.FriendlyName)`t$($b.Data)\""
+        "  $u = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName $t -ErrorAction SilentlyContinue;"
+        "  \"$($_.FriendlyName)`t$($b.Data)`t$($u.Data)\""
         "}"
     )
     try:
@@ -130,18 +199,28 @@ def read_ble_pct(timeout_s: float = 8.0) -> tuple[int | None, bool]:
     except Exception:
         out = None
 
+    now = time.time()
     present = False
     for line in ((out.stdout if out else "") or "").splitlines():
         if "\t" not in line:
             continue
-        name, _, val = line.partition("\t")
-        nm = name.strip()
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        nm = parts[0].strip()
         low = nm.lower()
         if "xbox" not in low and "controller" not in low and "手柄" not in nm:
             continue
+
+        # 第三列是电池属性的最后更新时间，太久没动说明设备已离线
+        if len(parts) >= 3 and parts[2].strip():
+            stamp = _parse_pnp_time(parts[2].strip())
+            if stamp is not None and now - stamp > BLE_STALE_SECONDS:
+                continue
+
         present = True
         try:
-            pct = int(val.strip())
+            pct = int(parts[1].strip())
         except ValueError:
             continue
         if 0 <= pct <= 100:
@@ -237,6 +316,22 @@ def read() -> XboxBattery | None:
         return None
 
     b = items[0]
+
+    # XInput 报 WIRED 时先核实 USB 上真有硬件。
+    # Steam / ViGEm 之类会挂一个虚拟 360 手柄占住槽位，谎报有线满电。
+    if b.battery_type == 0x01 and not usb_xbox_connected():
+        pct, _ = read_ble_pct()
+        if pct is None:
+            return None
+        b.pct = pct
+        b.battery_level = pct_to_level(pct)
+        b.level_name = BATTERY_LEVEL[b.battery_level]
+        b.type_name = "BLE"
+        b.wired = False
+        b.charging = False
+        b.source = "ble"
+        return b
+
     if b.battery_type == 0x00:
         # 已连接但 XInput 拿不到电量（蓝牙典型情况），走系统电池属性补齐
         pct, _ = read_ble_pct()

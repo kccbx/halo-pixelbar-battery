@@ -394,7 +394,8 @@ class App:
                     if ok:
                         self.last_bitmap = (ux, ug, uxc, ugc)
                         self.last_upload = time.monotonic()
-                        self._log(f"位图已上屏  {ux}% / {ug}%")
+                        f = lambda v: "--" if v is None else f"{v}%"
+                        self._log(f"位图已上屏  {f(ux)} / {f(ug)}")
                         self.lbl_link.config(text="● 已连接", fg=OK)
                     else:
                         self._log("位图上传失败，稍后重试")
