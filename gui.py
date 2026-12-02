@@ -128,6 +128,34 @@ def _remove_legacy_cmd() -> None:
             pass
 
 
+def current_autostart_value() -> str | None:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            val, _ = winreg.QueryValueEx(k, RUN_VALUE)
+            return str(val)
+    except Exception:
+        return None
+
+
+def sync_autostart_path() -> bool:
+    """自启项存在但指向别的文件时，改指当前 exe。
+
+    发布包文件名带版本号，换版本后旧路径会失效（要么找不到文件，要么启动旧版），
+    这里在每次启动时自动纠正，用户不需要重新点按钮。
+    """
+    if not getattr(sys, "frozen", False):
+        return False
+    old = current_autostart_value()
+    if old is None:
+        return False
+    expected = f'"{Path(sys.executable)}" --tray'
+    if old.strip() == expected:
+        return False
+    return set_autostart(True)
+
+
 def set_autostart(on: bool) -> bool:
     """写/删 HKCU 的 Run 键，和微信 QQ 同一机制，无需管理员权限。"""
     try:
@@ -213,6 +241,14 @@ class App:
         self.photo = None
 
         self._build_ui()
+        # 换版本后文件名会变，先把自启项指回当前 exe
+        try:
+            if sync_autostart_path():
+                self.autostart_on = True
+                self._refresh_autostart_btn()
+                self._log("已更新开机自启路径")
+        except Exception:
+            pass
         self.thread = threading.Thread(target=self.worker, daemon=True)
         self.thread.start()
         threading.Thread(target=self._ble_probe_once, daemon=True).start()
