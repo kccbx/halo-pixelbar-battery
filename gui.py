@@ -439,6 +439,20 @@ class App:
 
         txt = " | ".join(lines) if lines else "未发现其他可读电量的外设"
 
+        # 顺带记录手柄读取链路，排查打包环境下的取值来源
+        try:
+            from core import battery_xbox as _bx
+
+            _items = _bx.read_all()
+            if _items:
+                _bt = _items[0].battery_type
+                _ble, _ = _bx.read_ble_pct()
+                txt += f"  [xbox type=0x{_bt:02x} ble={_ble}]"
+            else:
+                txt += "  [xbox 无槽位]"
+        except Exception as ex:
+            txt += f"  [xbox 诊断失败 {type(ex).__name__}]"
+
         try:
             d = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "HaloPixelBar"
             d.mkdir(parents=True, exist_ok=True)

@@ -37,6 +37,10 @@ REAL_XBOX_USB_PIDS = frozenset({
 _usb_cache: tuple[float, bool] | None = None
 _USB_CACHE_TTL = 20.0
 
+# read_ble_pct 每次要起一次 PowerShell，开销 3 秒以上，缓存一下
+_ble_read_cache: tuple[float, tuple[int | None, bool]] | None = None
+_BLE_READ_TTL = 60.0
+
 BATTERY_TYPE = {
     0x00: "DISCONNECTED",
     0x01: "WIRED",
@@ -168,18 +172,25 @@ def usb_xbox_connected(timeout_s: float = 8.0) -> bool:
     return result
 
 
-def read_ble_pct(timeout_s: float = 8.0) -> tuple[int | None, bool]:
+def read_ble_pct(timeout_s: float = 20.0) -> tuple[int | None, bool]:
     """返回 (电量百分比, 设备是否还在系统里)。
 
     手柄真断开时 BTHLE 设备会从 PnP 列表中消失，据此区分休眠与断开：
     设备在但读不到电量 = 休眠，可以沿用缓存；设备不在 = 已断开，必须清零。
+
+    查询前先按名称过滤，只对 Xbox/手柄设备取属性 —— 逐个遍历所有 BTHLE
+    子服务会让 PowerShell 跑十几秒，直接撞上超时。
     """
-    global _ble_cache
+    global _ble_cache, _ble_read_cache
+
+    if _ble_read_cache and time.monotonic() - _ble_read_cache[0] < _BLE_READ_TTL:
+        return _ble_read_cache[1]
 
     ps = (
         f"$k='{PNP_BATTERY_KEY}';$t='{PNP_LAST_UPDATE_KEY}';"
         "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |"
-        "Where-Object { $_.InstanceId -like 'BTHLE*' } |"
+        "Where-Object { $_.InstanceId -like 'BTHLE\\DEV_*' -and "
+        "$_.FriendlyName -match 'Xbox|手柄|Controller' } |"
         "ForEach-Object {"
         "  $b = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName $k -ErrorAction SilentlyContinue;"
         "  $u = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName $t -ErrorAction SilentlyContinue;"
@@ -225,9 +236,13 @@ def read_ble_pct(timeout_s: float = 8.0) -> tuple[int | None, bool]:
             continue
         if 0 <= pct <= 100:
             _ble_cache = (time.monotonic(), pct)
-            return pct, True
+            result = (pct, True)
+            _ble_read_cache = (time.monotonic(), result)
+            return result
 
-    return None, present
+    result = (None, present)
+    _ble_read_cache = (time.monotonic(), result)
+    return result
 
 
 _dll = None
@@ -317,12 +332,13 @@ def read() -> XboxBattery | None:
 
     b = items[0]
 
-    # XInput 报 WIRED 时先核实 USB 上真有硬件。
-    # Steam / ViGEm 之类会挂一个虚拟 360 手柄占住槽位，谎报有线满电。
-    if b.battery_type == 0x01 and not usb_xbox_connected():
-        pct, _ = read_ble_pct()
-        if pct is None:
-            return None
+    # 先看蓝牙属性里有没有新鲜数据。
+    #
+    # 只要蓝牙数据在有效期内，就说明手柄确实是蓝牙连着的，此时 XInput 报的
+    # WIRED 必定来自虚拟手柄（Steam / ViGEm 挂的 360 模拟器）。这条判断不依赖
+    # PowerShell 查询 USB，打包环境下更可靠。
+    pct, _present = read_ble_pct()
+    if pct is not None:
         b.pct = pct
         b.battery_level = pct_to_level(pct)
         b.level_name = BATTERY_LEVEL[b.battery_level]
@@ -332,13 +348,14 @@ def read() -> XboxBattery | None:
         b.source = "ble"
         return b
 
+    # 蓝牙没有新鲜数据，按 XInput 自身的报告判断
+    if b.battery_type == 0x01:
+        if not usb_xbox_connected():
+            return None
+        return b
+
     if b.battery_type == 0x00:
-        # 已连接但 XInput 拿不到电量（蓝牙典型情况），走系统电池属性补齐
-        pct, _ = read_ble_pct()
-        if pct is not None:
-            b.pct = pct
-            b.battery_level = pct_to_level(pct)
-            b.level_name = BATTERY_LEVEL[b.battery_level]
-            b.type_name = "BLE"
-            b.source = "ble"
+        # 连上了但两边都拿不到电量
+        b.pct = None
+        b.charging = False
     return b
