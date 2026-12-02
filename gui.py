@@ -181,6 +181,32 @@ def set_autostart(on: bool) -> bool:
 
 
 WINDOW_TITLE = "Halo PixelBar 电量"
+APP_VERSION = "1.0.7"
+# 版本检查走 releases/latest 跳转，不用 API
+RELEASE_PAGE = "https://github.com/kccbx/halo-pixelbar-battery/releases/latest"
+
+
+def fetch_latest_version(timeout_s: float = 10.0) -> str | None:
+    """取仓库最新 release 的版本号，失败返回 None。
+
+    走 releases/latest 的 302 跳转，从最终地址里读 tag，不消耗 API 配额
+    （匿名调用 GitHub API 每小时只有 60 次，很容易被限流）。
+    """
+    import urllib.request
+
+    req = urllib.request.Request(
+        RELEASE_PAGE,
+        method="HEAD",
+        headers={"User-Agent": "HaloPixelBarBattery"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            final = resp.geturl()
+        tag = final.rstrip("/").rsplit("/", 1)[-1]
+        tag = tag.lstrip("vV")
+        return tag or None
+    except Exception:
+        return None
 _MUTEX_NAME = "Local\\HaloPixelBarBattery_SingleInstance"
 _mutex_handle = None
 
@@ -264,15 +290,18 @@ class App:
         k = max(1.0, min(sw / 1920.0, 1.45))
         self.k = k
         r.tk.call("tk", "scaling", 1.2 * k)
-        r.title(WINDOW_TITLE)
+        r.title(f"{WINDOW_TITLE}  v{APP_VERSION}")
         r.configure(bg=BG)
         r.minsize(int(780 * k), int(380 * k))
-        r.attributes("-topmost", True)
+        # 不再置顶，避免遮挡其他窗口
+        r.attributes("-topmost", False)
 
         head = tk.Frame(r, bg=BG)
         head.pack(fill="x", padx=18, pady=(14, 6))
         tk.Label(head, text="HALO PIXELBAR", bg=BG, fg=FG,
                  font=("Segoe UI Semibold", 13)).pack(side="left")
+        tk.Label(head, text=f"v{APP_VERSION}", bg=BG, fg=DIM,
+                 font=("Consolas", 9)).pack(side="left", padx=(8, 0))
         self.lbl_link = tk.Label(head, text="● 连接中", bg=BG, fg=MUTED,
                                  font=("Microsoft YaHei UI", 9))
         self.lbl_link.pack(side="right")
@@ -323,6 +352,13 @@ class App:
         self.btn_auto.pack(side="left", padx=(14, 0))
         self._refresh_autostart_btn()
 
+        self.btn_update = tk.Button(
+            bar, text="检查更新", command=self._check_update,
+            bg=PANEL2, fg=MUTED, activebackground=DIM, activeforeground=FG,
+            relief="flat", font=("Microsoft YaHei UI", 9), padx=12, pady=4,
+        )
+        self.btn_update.pack(side="left", padx=(8, 0))
+
         self.lbl_log = tk.Label(r, text="", bg=BG, fg=MUTED, anchor="w",
                                 font=("Consolas", 8))
         self.lbl_log.pack(fill="x", padx=16, pady=(0, 10))
@@ -365,6 +401,33 @@ class App:
         e.pack(side="left", padx=(4, 0), ipady=1)
 
         return {"frame": f, "val": val, "state": st, "manual": mv}
+
+    def _check_update(self) -> None:
+        self.btn_update.config(text="检查中…", state="disabled")
+        self._log(f"当前版本 v{APP_VERSION}，正在检查更新…")
+
+        def run() -> None:
+            latest = fetch_latest_version()
+            self.q.put(("update_result", latest))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_update_result(self, latest: str | None) -> None:
+        self.btn_update.config(text="检查更新", state="normal")
+        if latest is None:
+            self._log("检查更新失败，网络不通或接口限流")
+            return
+        if latest == APP_VERSION:
+            self._log(f"已是最新版本 v{APP_VERSION}")
+            return
+
+        self._log(f"发现新版本 v{latest}（当前 v{APP_VERSION}），已打开下载页")
+        try:
+            import webbrowser
+
+            webbrowser.open(RELEASE_PAGE)
+        except Exception:
+            pass
 
     def _refresh_autostart_btn(self) -> None:
         if self.autostart_on:
@@ -441,6 +504,8 @@ class App:
                     self._log(f"读取异常: {item[1]}")
                 elif item[0] == "log":
                     self._log(str(item[1]))
+                elif item[0] == "update_result":
+                    self._on_update_result(item[1])
         except queue.Empty:
             pass
         if self.running:
@@ -612,8 +677,10 @@ class App:
     def show_window(self) -> None:
         self.root.deiconify()
         self.root.lift()
+        # 只在唤起时短暂置顶，随后恢复普通层级
         self.root.attributes("-topmost", True)
         self.root.focus_force()
+        self.root.after(900, lambda: self.root.attributes("-topmost", False))
 
     def shutdown(self) -> None:
         if self.tray_icon is not None:
