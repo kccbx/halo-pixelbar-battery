@@ -23,8 +23,11 @@ PNP_BATTERY_KEY = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2"
 PNP_LAST_UPDATE_KEY = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 7"
 
 # 电池属性的最后更新时间超过这个秒数，就认为设备已经不在线。
-# 手柄真正连着时 Windows 会周期性回读，不会几十分钟不动。
-BLE_STALE_SECONDS = 1800.0
+#
+# 注意 Windows 并不会定期刷新这个属性，只在设备重连、打开系统蓝牙设置页
+# 这类事件时写一次。取太短会把「好好连着但属性没动」误判成断开，所以放到
+# 2 小时 —— 仍能拦住关机后残留几十小时的旧值。
+BLE_STALE_SECONDS = 7200.0
 
 # Xbox One / Series / Elite 的真实 USB PID。
 # 0x028E 是 Xbox 360 手柄，也是各类虚拟手柄驱动（Steam、ViGEm）惯用的模拟 ID，
